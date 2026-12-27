@@ -3,9 +3,14 @@ import { createInterface } from "readline"
 import { createServer } from "http"
 import { execFile } from "child_process"
 import { google } from "googleapis"
+import {
+  createState,
+  LISTEN_HOST,
+  REDIRECT_PORT,
+  REDIRECT_URI,
+  waitForAuthCode,
+} from "./oauth-callback.js"
 
-const REDIRECT_PORT = 8391
-const REDIRECT_URI = `http://localhost:${REDIRECT_PORT}/oauth2callback`
 const SCOPES = ["https://www.googleapis.com/auth/youtube.force-ssl"]
 
 const rl = createInterface({ input: process.stdin, output: process.stdout })
@@ -20,28 +25,6 @@ const openBrowser = (url) => {
         : "xdg-open"
   execFile(opener, [url], () => {})
 }
-
-const waitForAuthCode = (server) =>
-  new Promise((resolve, reject) => {
-    server.on("request", (req, res) => {
-      const url = new URL(req.url, REDIRECT_URI)
-      if (url.pathname !== "/oauth2callback") {
-        res.writeHead(404)
-        res.end()
-        return
-      }
-      const code = url.searchParams.get("code")
-      const error = url.searchParams.get("error")
-      res.writeHead(200, { "Content-Type": "text/html" })
-      res.end(
-        error
-          ? `<h1>Authorization failed</h1><p>${error}</p><p>You can close this tab.</p>`
-          : "<h1>Authorization complete</h1><p>You can close this tab and return to the terminal.</p>",
-      )
-      if (error) reject(new Error(error))
-      else resolve(code)
-    })
-  })
 
 console.log("YouTube MCP Setup")
 console.log("─────────────────")
@@ -73,22 +56,30 @@ const oauth2Client = new google.auth.OAuth2(
   REDIRECT_URI,
 )
 
+const state = createState()
+const { codeVerifier, codeChallenge } =
+  await oauth2Client.generateCodeVerifierAsync()
+
 const authUrl = oauth2Client.generateAuthUrl({
   access_type: "offline",
   prompt: "consent",
   scope: SCOPES,
+  state,
+  code_challenge_method: "S256",
+  code_challenge: codeChallenge,
 })
 
 const server = createServer()
-server.listen(REDIRECT_PORT)
+const authCode = waitForAuthCode(server, state)
+server.listen(REDIRECT_PORT, LISTEN_HOST)
 
 console.log(`Opening browser for authorization:\n${authUrl}\n`)
 openBrowser(authUrl)
 
-const code = await waitForAuthCode(server)
+const code = await authCode
 server.close()
 
-const { tokens } = await oauth2Client.getToken(code)
+const { tokens } = await oauth2Client.getToken({ code, codeVerifier })
 
 if (!tokens.refresh_token) {
   console.error(
