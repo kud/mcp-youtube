@@ -26,6 +26,7 @@
   "files": [
     "dist",
     "setup.js",
+    "oauth-callback.js",
     "README.md",
     "LICENSE"
   ],
